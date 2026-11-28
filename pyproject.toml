@@ -11,7 +11,7 @@ requires-python = ">=3.11,<3.14"
 license = {text = "0BSD"}
 dependencies = [
     "httpx>=0.28,<1.0",
-    "pyarrow>=18,<25",
+    "pyarrow>=18,<27",
 ]
 
 [project.scripts]
