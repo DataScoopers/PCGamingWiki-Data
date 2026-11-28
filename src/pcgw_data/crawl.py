@@ -32,7 +32,7 @@ class Settings:
     snapshot_date: str
     tables: tuple[str, ...]
     limit_pages: int | None = None
-    min_interval: float = 1.5
+    min_interval: float = 2.0
     force: bool = False
     env_file: Path = Path(".env")
 
@@ -335,52 +335,58 @@ def crawl_table(
     order_by = probe_order_by(client, table, state, settings.min_interval, sleep)
     expected = cargo_count(client, table, state, settings.min_interval, sleep)
     state_path = table_dir / "state.json"
-    progress = load_state(state_path)
     if settings.force:
-        progress = {"offset": 0, "rows": 0, "done": False}
         for stale in table_dir.glob("page_*.jsonl.gz"):
             stale.unlink()
 
+    def disk_pages() -> list[tuple[Path, int]]:
+        pages = []
+        for path in sorted(table_dir.glob("page_*.jsonl.gz")):
+            with gzip.open(path, "rt", encoding="utf-8") as handle:
+                pages.append((path, sum(1 for line in handle if line.strip())))
+        return pages
+
     fields = fields_param(schema)
-    while not progress["done"]:
-        offset = progress["offset"]
-        page_index = offset // PAGE_LIMIT + 1
-        page_path = table_dir / f"page_{page_index:05d}.jsonl.gz"
-        if page_path.exists() and not settings.force:
-            rows = read_jsonl_gz(page_path)
-        else:
-            rows = cargo_query(
-                client,
-                {
-                    "tables": table,
-                    "fields": fields,
-                    "order_by": order_by,
-                    "limit": str(PAGE_LIMIT),
-                    "offset": str(offset),
-                },
-                state,
-                settings.min_interval,
-                sleep,
-            )
-            write_jsonl_gz(page_path, rows)
-        progress["rows"] += len(rows)
-        short_page = len(rows) < PAGE_LIMIT
-        hit_limit = settings.limit_pages is not None and page_index >= settings.limit_pages
-        if short_page or not rows:
-            progress["done"] = True
-            save_state(state_path, progress)
+    while True:
+        pages = disk_pages()
+        rows_so_far = sum(count for _, count in pages)
+        if pages and pages[-1][1] < PAGE_LIMIT:
             break
-        progress["offset"] = offset + len(rows)
-        save_state(state_path, progress)
-        if hit_limit:
+        if settings.limit_pages is not None and len(pages) >= settings.limit_pages:
+            break
+        offset = rows_so_far
+        rows = cargo_query(
+            client,
+            {
+                "tables": table,
+                "fields": fields,
+                "order_by": order_by,
+                "limit": str(PAGE_LIMIT),
+                "offset": str(offset),
+            },
+            state,
+            settings.min_interval,
+            sleep,
+        )
+        page_index = offset // PAGE_LIMIT + 1
+        write_jsonl_gz(table_dir / f"page_{page_index:05d}.jsonl.gz", rows)
+        if not rows:
             break
 
-    partial = settings.limit_pages is not None and progress["rows"] < expected
-    count_matches = progress["rows"] == expected
+    pages = disk_pages()
+    total_rows = sum(count for _, count in pages)
+    save_state(state_path, {
+        "offset": total_rows,
+        "rows": total_rows,
+        "done": bool(pages and pages[-1][1] < PAGE_LIMIT),
+        "limit_pages": settings.limit_pages,
+    })
+    partial = settings.limit_pages is not None and total_rows < expected
+    count_matches = total_rows == expected
     result = {
         "table": table,
         "expected_rows": expected,
-        "rows": progress["rows"],
+        "rows": total_rows,
         "count_matches": count_matches,
         "partial": partial,
         "order_by": order_by,
@@ -440,4 +446,23 @@ def crawl(settings: Settings, sleep: Callable[[float], None] = time.sleep) -> di
     (snapshot_dir / "crawl_manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
+    return manifest
+
+
+def recount_snapshot(snapshot_dir: Path) -> dict[str, Any]:
+    manifest_path = snapshot_dir / "crawl_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    failures = []
+    for entry in manifest.get("tables", []):
+        table_dir = snapshot_dir / entry["table"]
+        total = 0
+        for path in sorted(table_dir.glob("page_*.jsonl.gz")):
+            with gzip.open(path, "rt", encoding="utf-8") as handle:
+                total += sum(1 for line in handle if line.strip())
+        entry["rows"] = total
+        entry["count_matches"] = total == entry.get("expected_rows")
+        if not entry["count_matches"] and not entry.get("partial"):
+            failures.append(entry["table"])
+    manifest["count_failures"] = failures
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest

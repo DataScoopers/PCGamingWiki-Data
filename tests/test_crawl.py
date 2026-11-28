@@ -221,3 +221,101 @@ def test_env_does_not_leak_into_errors(tmp_path):
     with pytest.raises(CrawlError) as excinfo:
         api_get(client, {"action": "login", "lgpassword": "secret"}, state, 0.0, lambda s: None)
     assert "secret" not in str(excinfo.value)
+
+
+def table_handler(rows, count, schema=None):
+    schema = schema or {"Name": {"type": "String"}}
+
+    def handler(request):
+        params = dict(httpx.QueryParams(request.url.params))
+        if request.method == "POST":
+            return httpx.Response(200, json={"login": {"result": "Success"}})
+        if params.get("type") == "login":
+            return httpx.Response(200, json={"query": {"tokens": {"logintoken": "tok"}}})
+        if params.get("action") == "cargofields":
+            return httpx.Response(200, json={"cargofields": {"fields": schema}})
+        fields = params.get("fields", "")
+        if "COUNT(*)" in fields:
+            return httpx.Response(200, json={"cargoquery": [{"title": {"count": str(count)}}]})
+        if fields == "_ID=row_id":
+            return httpx.Response(200, json={"cargoquery": [{"title": {"row_id": "1"}}]})
+        offset = int(params.get("offset", "0"))
+        return httpx.Response(200, json={"cargoquery": [{"title": r} for r in rows[offset:offset + 500]]})
+
+    return handler
+
+
+def run_crawl_with_mock(tmp_path, handler, limit_pages=None, monkeypatch=None):
+    import pcgw_data.crawl as crawl_mod
+
+    rows_client = make_client(handler)
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: rows_client)
+    monkeypatch.setenv("PCGW_BOT_USER", "bot@test")
+    monkeypatch.setenv("PCGW_BOT_PASSWORD", "pw")
+    monkeypatch.setenv("PCGW_USER_AGENT", "agent")
+    settings = Settings(
+        data_dir=tmp_path,
+        snapshot_date="2026-01-01",
+        tables=("Game",),
+        limit_pages=limit_pages,
+        min_interval=0.0,
+        env_file=tmp_path / "missing.env",
+    )
+    return crawl_mod.crawl(settings, lambda s: None)
+
+
+def test_limited_run_then_full_run_correct_rows(tmp_path, monkeypatch):
+    rows = [{"page_id": str(i), "page_name": f"G{i}", "Name": "x"} for i in range(501)]
+    handler = table_handler(rows, 501)
+    first = run_crawl_with_mock(tmp_path, handler, limit_pages=1, monkeypatch=monkeypatch)
+    assert first["tables"][0]["rows"] == 500
+    assert first["count_failures"] == []
+    monkeypatch.undo()
+    second = run_crawl_with_mock(tmp_path, handler, limit_pages=None, monkeypatch=monkeypatch)
+    assert second["tables"][0]["rows"] == 501
+    assert second["tables"][0]["count_matches"] is True
+    assert second["count_failures"] == []
+
+
+def test_genuine_mismatch_lands_in_count_failures(tmp_path, monkeypatch):
+    rows = [{"page_id": str(i), "page_name": f"G{i}", "Name": "x"} for i in range(3)]
+    handler = table_handler(rows, 10)
+    result = run_crawl_with_mock(tmp_path, handler, monkeypatch=monkeypatch)
+    assert result["tables"][0]["rows"] == 3
+    assert result["count_failures"] == ["Game"]
+
+
+def test_recount_snapshot_rewrites_rows(tmp_path):
+    snapshot = tmp_path / "raw" / "2026-01-01"
+    rows = [{"page_id": str(i), "page_name": f"G{i}"} for i in range(501)]
+    write_jsonl_gz(snapshot / "Game" / "page_00001.jsonl.gz", rows[:500])
+    write_jsonl_gz(snapshot / "Game" / "page_00002.jsonl.gz", rows[500:])
+    manifest = {
+        "snapshot_date": "2026-01-01",
+        "partial": False,
+        "tables": [{"table": "Game", "expected_rows": 501, "rows": 1001, "count_matches": False, "partial": False}],
+        "count_failures": ["Game"],
+    }
+    (snapshot / "crawl_manifest.json").write_text(json.dumps(manifest))
+    from pcgw_data.crawl import recount_snapshot
+
+    result = recount_snapshot(snapshot)
+    assert result["tables"][0]["rows"] == 501
+    assert result["tables"][0]["count_matches"] is True
+    assert result["count_failures"] == []
+
+
+def test_recount_keeps_genuine_failures(tmp_path):
+    snapshot = tmp_path / "raw" / "2026-01-01"
+    write_jsonl_gz(snapshot / "Game" / "page_00001.jsonl.gz", [{"page_id": "1", "page_name": "G"}])
+    manifest = {
+        "snapshot_date": "2026-01-01",
+        "partial": False,
+        "tables": [{"table": "Game", "expected_rows": 2, "rows": 1, "count_matches": False, "partial": False}],
+        "count_failures": ["Game"],
+    }
+    (snapshot / "crawl_manifest.json").write_text(json.dumps(manifest))
+    from pcgw_data.crawl import recount_snapshot
+
+    result = recount_snapshot(snapshot)
+    assert result["count_failures"] == ["Game"]

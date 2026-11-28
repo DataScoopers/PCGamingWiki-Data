@@ -4,7 +4,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .crawl import Settings, crawl
+from .crawl import Settings, crawl, recount_snapshot
 from .output import build_snapshot
 
 
@@ -31,7 +31,7 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
 def add_crawl_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--tables", default=None, help="comma separated Cargo table names")
     parser.add_argument("--limit-pages", type=int, default=None)
-    parser.add_argument("--min-interval", type=float, default=1.5)
+    parser.add_argument("--min-interval", type=float, default=2.0)
     parser.add_argument("--force", action="store_true")
 
 
@@ -76,6 +76,9 @@ def main() -> None:
     add_common_args(build_parser)
     build_parser.add_argument("--allow-partial", action="store_true")
 
+    recount_parser = subparsers.add_parser("recount", help="rewrite crawl manifest counts from page files")
+    add_common_args(recount_parser)
+
     all_parser = subparsers.add_parser("all", help="crawl, then build")
     add_common_args(all_parser)
     add_crawl_args(all_parser)
@@ -87,6 +90,9 @@ def main() -> None:
             print_result(run_crawl(args))
         elif args.command == "build":
             print_result(run_build(args))
+        elif args.command == "recount":
+            snapshot_date = args.snapshot_date or latest_snapshot_date(args.data_dir)
+            print_result(recount_snapshot(args.data_dir / "raw" / snapshot_date))
         elif args.command == "all":
             crawl_result = run_crawl(args)
             build_result = run_build(args)
