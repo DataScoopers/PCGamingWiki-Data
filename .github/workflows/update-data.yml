@@ -1,0 +1,93 @@
+name: Update data
+
+on:
+  schedule:
+    - cron: "11 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pcgw-data-update
+  cancel-in-progress: false
+
+env:
+  PCGW_USER_AGENT: "PCGW-Data/0.1 (https://github.com/Sudo-Ivan/PCGamingWiki-Data; team@quad4.io)"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: 0.13.9
+          require-checksums: true
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - name: Restore raw cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/raw
+          key: pcgw-data-${{ github.run_id }}
+          restore-keys: pcgw-data-
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Run checks
+        run: |
+          uv run ruff check src tests
+          uv run pytest -q
+
+      - name: Crawl and build
+        env:
+          PCGW_BOT_USER: ${{ secrets.PCGW_BOT_USER }}
+          PCGW_BOT_PASSWORD: ${{ secrets.PCGW_BOT_PASSWORD }}
+        run: uv run pcgw-data all
+
+      - name: Validate snapshot
+        run: |
+          python3 - <<'PYEOF'
+          import json, sys
+          from pathlib import Path
+          dists = sorted(p for p in Path("data/dist").iterdir() if p.is_dir())
+          validation = json.loads((dists[-1] / "validation.json").read_text())
+          if validation.get("errors"):
+              print("validation errors found", file=sys.stderr)
+              sys.exit(1)
+          if validation.get("partial"):
+              print("snapshot is partial", file=sys.stderr)
+              sys.exit(1)
+          print("validation passed")
+          PYEOF
+
+      - name: Read snapshot date
+        id: snapshot
+        run: |
+          snapshot_date=$(find data/dist -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n 1)
+          echo "date=${snapshot_date}" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SNAPSHOT_DATE: ${{ steps.snapshot.outputs.date }}
+        run: |
+          tag="snapshot-${SNAPSHOT_DATE}"
+          notes="Automated snapshot. See manifest.json, validation.json, DATA_DICTIONARY.md, DATA_NOTICE.md, and DISCLAIMER.md. Data is CC BY-NC-SA 3.0, non-commercial use only, no AI training."
+          if gh release view "${tag}" >/dev/null 2>&1
+          then
+            gh release upload "${tag}" data/dist/"${SNAPSHOT_DATE}"/* --clobber
+          else
+            gh release create "${tag}" data/dist/"${SNAPSHOT_DATE}"/* --title "PCGamingWiki data snapshot ${SNAPSHOT_DATE}" --notes "${notes}"
+          fi
