@@ -2,7 +2,7 @@
 
 PCGamingWiki Data builds dated CSV and Parquet snapshots of the PCGamingWiki Cargo tables. It is meant as a data source for launchers, self-hosted services, websites, and research.
 
-The crawler uses the MediaWiki API at pcgamingwiki.com. It does not scrape HTML. It logs in with a bot password and paces itself under the wiki rate limit of 60 requests per minute. The default pacing is one request per 1.5 seconds.
+The crawler uses the MediaWiki API at pcgamingwiki.com. It does not scrape HTML. It logs in with a bot password and paces itself under the wiki rate limit of 60 requests per minute. The default pacing is one request per 2 seconds.
 
 ## Data
 
@@ -41,7 +41,7 @@ Crawl PCGamingWiki and build the tables:
 uv run pcgw-data all
 ```
 
-A full crawl takes about 40 minutes at the default pacing. Output is written to `data/dist/YYYY-MM-DD`. Raw API responses are written to `data/raw` and are not release artifacts. An interrupted crawl resumes from the raw cache without re-requesting finished pages.
+A full crawl takes about 55 minutes at the default pacing. Output is written to `data/dist/YYYY-MM-DD`. Raw API responses are written to `data/raw` and are not release artifacts. An interrupted crawl resumes from the raw cache without re-requesting finished pages.
 
 Useful variants:
 
@@ -55,7 +55,7 @@ uv run pcgw-data build --allow-partial
 
 ## Automation
 
-The weekly GitHub Actions workflow runs on Monday at 05:11 UTC. It crawls the wiki, builds the dataset, validates it, and publishes a dated GitHub release with the CSV, Parquet, and documentation files.
+The monthly GitHub Actions workflow runs at 05:11 UTC on the first day of the month. It crawls the wiki, builds the dataset, validates it, and publishes a dated GitHub release with the CSV, Parquet, and documentation files.
 
 The pull request workflow runs ruff, pytest, and zizmor.
 
