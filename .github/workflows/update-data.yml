@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PCGW_USER_AGENT: "PCGW-Data/0.1 (https://github.com/Sudo-Ivan/PCGamingWiki-Data; team@quad4.io)"
+  PCGW_USER_AGENT: "PCGW-Data/0.1 (https://github.com/DataScoopers/PCGamingWiki-Data; team@quad4.io)"
 
 jobs:
   build:
