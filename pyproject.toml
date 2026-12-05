@@ -21,7 +21,7 @@ pcgw-data = "pcgw_data.cli:main"
 dev = [
     "pytest>=8,<10",
     "ruff>=0.8,<1",
-    "zizmor==1.32.0",
+    "zizmor==1.33.1",
 ]
 
 [tool.pytest.ini_options]
